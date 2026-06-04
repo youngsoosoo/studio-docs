@@ -157,6 +157,134 @@ feature 브랜치 커밋 (오래된 순):
 1. `docs: add portfolio collaboration workflow` — 본 문서
 2. `docs: link workflow doc from readme` — 루트 README 에 링크 추가
 
+### PF-002 — 공개 포트폴리오 Mock API + 화면 (2026-06-03)
+
+**작업자:** Claude (Opus 4.8), youngsoosoo@ 가 운영한 세션.
+
+**범위:** 공개 포트폴리오 페이지(PF-002)를 구현하되, 데이터는 프론트의 정적 목업이
+아니라 **백엔드가 Mock 데이터를 선제적으로 내려주는 REST API**에서 가져온다. DB 없이
+동작하는 in-memory Mock 서비스를 도입하고, 프론트는 단일 `GET /api/portfolio` 호출로
+전체 페이지를 렌더한다. 이후 화면을 **이력서형 섹션 + 섹션 레지스트리(순서·표시여부·CSS를
+섹션 타입으로 제어) + 우측 sticky 목차 + 하단 푸터** 구조로 확장했다. 관리자 CMS(PF-003)는 범위 외.
+
+> **커밋 / 푸시 현황 (2026-06-04):**
+> - **studio-web** — 아래 변경을 5개 커밋으로 정리해 `origin/feature/PF-002-portfolio-page` 에 **푸시 완료**.
+> - **studio-api / studio-docs** — 변경은 **로컬에만** 존재(아직 커밋/푸시 안 됨).
+>   프론트가 기대하는 신규 섹션 API(`achievements / education / awards / certifications`)가
+>   studio-api 로컬 변경에 포함되어 있으므로, 프론트가 정상 동작하려면 백엔드도 커밋/푸시해야 한다.
+
+#### 레포지토리 & 브랜치
+
+> **베이스 주의:** PF-001 이 아직 `dev` 로 머지되지 않아(원격에 PF-001 브랜치만
+> 존재), PF-002 는 `dev` 가 아니라 **`feature/PF-001-project-setup` 위에 스택**으로
+> 분기했다. PF-001 → dev PR 이 머지되면 PF-002 를 `dev` 로 리베이스한다.
+
+| 레포        | 베이스 브랜치                       | feature 브랜치                       |
+|-------------|-------------------------------------|--------------------------------------|
+| studio-api  | `feature/PF-001-project-setup`      | `feature/PF-002-portfolio-mock-api`  |
+| studio-web  | `feature/PF-001-project-setup`      | `feature/PF-002-portfolio-page`      |
+| studio-docs | `feature/PF-001-project-setup`      | `feature/PF-002-portfolio-mock-api`  |
+
+#### studio-api — 변경 사항
+
+주요 추가 파일:
+- `src/main/resources/application-mock.yml` — DataSource / JPA 오토컨피그 제외.
+  `./gradlew bootRun --args='--spring.profiles.active=mock'` 로 **PostgreSQL 없이 부팅**.
+- `src/main/java/com/studio/api/config/WebCorsConfig.java` — `/api/**` 에
+  `http://localhost:5173` origin(GET/OPTIONS) 허용.
+- `src/main/java/com/studio/api/portfolio/dto/*.java` (record 15개) —
+  `Profile, About, Strength, Experience, ProjectSummary, TechItem, TechStackGroup,
+  TimelineEntry, Contact, SocialLink, PortfolioResponse` + **이력서형 신규 4종
+  `Achievement(핵심 성과), Education(학력), Award(수상·활동), Certification(자격증)`**.
+  `PortfolioResponse` 에 위 4개 필드 추가(비파괴적). `ProjectSummary` 의 앞 5필드는
+  프론트 기존 `MockProject` 와 동일한 상위집합.
+- `src/main/java/com/studio/api/portfolio/PortfolioService.java` — in-memory Mock
+  데이터(`List.of(...)`). 박용수/검진센터 페르소나의 한국어 mock + 신규 4섹션 데이터.
+  JPA/엔티티 없음. **실제 DB 교체 시 유일한 seam**.
+- `src/main/java/com/studio/api/portfolio/PortfolioController.java` —
+  `GET /api/portfolio`(집계, 프론트가 사용) + 섹션별 12개 엔드포인트
+  (`/profile`, `/about`, `/strengths`, `/achievements`, `/experiences`, `/projects`,
+  `/tech-stack`, `/education`, `/awards`, `/certifications`, `/timeline`, `/contact`).
+  전부 `ApiResponse<T>` 봉투.
+- `src/test/java/com/studio/api/portfolio/PortfolioControllerTest.java` —
+  `@WebMvcTest` + `@Import(PortfolioService.class)` 슬라이스. 신규 섹션
+  (`achievements/education/awards/certifications/timeline`) 존재 어서션 추가.
+
+미수정: `build.gradle`, `application.yml`, `application-test.yml`,
+`StudioApiApplication`, `ApiResponse`, `ErrorPayload`, `HealthController`,
+기존 테스트(전부 그대로 통과).
+
+테스트 / 검증:
+- `./gradlew test` → ✅ **BUILD SUCCESSFUL** (health + portfolio + 컨텍스트 로딩).
+- `./gradlew bootRun --args='--spring.profiles.active=mock'` → ✅ **PostgreSQL 미기동
+  상태에서 부팅**, `curl /api/portfolio` 가 `status:"success"` + 채워진 `data` 반환.
+- CORS preflight/GET (origin 5173) → ✅ `Access-Control-Allow-Origin: http://localhost:5173`.
+
+#### studio-web — 변경 사항
+
+**데이터 / API 레이어**
+- `.env.example` (커밋) + `.env` (gitignore — `.gitignore` 에 `.env`/`.env.*` 추가) —
+  `VITE_API_BASE_URL=http://localhost:8080`.
+- `src/shared/lib/env.ts` — `API_BASE_URL` (env 없으면 8080 기본값).
+- `src/shared/lib/apiClient.ts` — `ApiResponse` 봉투를 언랩하는 typed `apiGet`.
+- `src/shared/lib/useApi.ts` — fetch 훅 (`{data, loading, error}`, AbortController,
+  loading 파생 — effect 본문 동기 setState 없음).
+- `src/shared/lib/useClipboard.ts` — 클립보드 복사 훅(Clipboard API + execCommand 폴백,
+  1.5초 `copied` 표시).
+- `src/features/portfolio/types.ts` — 백엔드 DTO 1:1 미러(신규 4종 포함).
+- `src/features/portfolio/usePortfolio.ts` — `useApi<PortfolioResponse>('/api/portfolio')`.
+
+**섹션 레지스트리 (핵심 아키텍처)**
+- `src/features/portfolio/sections/registry.tsx` — `SECTION_REGISTRY`(키→
+  `{navLabel, title, eyebrow, available, render}`). 키를 고르면 해당 섹션 컴포넌트와
+  CSS/레이아웃이 자동 적용. 데이터 없으면 `available` 로 자동 숨김.
+- `src/features/portfolio/sections/order.ts` — `SECTION_ORDER` 배열. **이 배열만 편집**하면
+  본문과 우측 목차 순서/표시여부가 함께 바뀐다. 현재 순서: 소개 → 핵심 성과 → 업무 경험 →
+  프로젝트 → 전문 분야 → 학력 → 수상 및 활동 → 수료 및 자격증 → 타임라인.
+  (연락처는 히어로/푸터에 이미 노출되어 기본 순서에서 제외 — `'contact'` 추가 시 부활.)
+- `src/features/portfolio/sections/useActiveSection.ts` — IntersectionObserver 로 현재
+  화면 상단 섹션을 추적(목차 하이라이트).
+
+**컴포넌트 (`src/features/portfolio/components/`)**
+- `Section.tsx` — 라벨(좌)·값(우) 2열 셸 + 앵커 id.
+- `HeroSection.tsx` — 좌측 **사진 자리 플레이스홀더**(이미지 없으면 이니셜+"Photo",
+  onError 폴백) + 우측 텍스트 2열.
+- 섹션 콘텐츠 컴포넌트(내용 전용): `About, Strengths, Achievements, Experience, Projects,
+  TechStack(전문 분야), Education, Awards, Certifications, Timeline, Contact`.
+- `OnThisPageNav.tsx` — 우측 sticky 목차(`lg` 전용, 활성 항목 하이라이트).
+- `Footer.tsx` — 미니 프로필 + 둘러보기(섹션 링크) + 소셜. **콘텐츠 열 끝에 위치해
+  sticky 목차가 마지막 섹션까지 상단 고정되도록 하는 스크롤 트랙 역할** 겸함.
+- `SocialLinks.tsx` / `CopyButton.tsx` — 소셜 링크(chip/icon/text 변형). **이메일은
+  mailto 대신 주소를 클립보드에 복사하고 "복사됨!" 피드백** 표시.
+- `index.css` — `word-break: keep-all`(+overflow-wrap)로 한국어 단어 단위 줄바꿈.
+- `src/pages/HomePage.tsx` — `SECTION_ORDER`×`SECTION_REGISTRY` 로 본문 구성 +
+  우측 목차(2열 레이아웃). loading 스켈레톤 / error / empty 상태 처리.
+- 삭제: `src/data/mock/mockProjects.ts` (미사용 → 죽은 코드).
+
+미수정: `app/App.tsx`, `app/routes.tsx`, `main.tsx`, build/tsconfig/tailwind/eslint 설정
+(신규 의존성 없음 — 네이티브 fetch + 훅).
+
+테스트 / 검증:
+- `npm run lint` → ✅ clean. `npm run build`(`tsc -b && vite build`) → ✅ 통과.
+- `npm run dev` (5173) — 백엔드(8080 mock)와 동시 기동 시 이력서형 섹션 + 우측 목차 렌더.
+
+커밋 (오래된 순, `origin/feature/PF-002-portfolio-page` 푸시 완료):
+1. `style(web): 한국어 텍스트를 단어 단위로 줄바꿈`
+2. `feat(web): studio-api 포트폴리오 데이터 레이어 추가`
+3. `feat(web): 섹션 셸·소셜 링크·이메일 복사 추가`
+4. `feat(web): 이력서형 섹션·푸터·우측 목차 추가`
+5. `feat(web): 섹션 레지스트리 기반으로 페이지 구성`
+
+후속:
+- **브라우저 자동 스크린샷 미수행** — 이번 세션 환경에서 Chrome 확장(MCP) 오프라인으로
+  자동 캡처 불가. 다음 작업자가 `localhost:5173` 시각 확인 권장.
+
+#### studio-docs — 변경 사항
+
+- 본 PF-002 항목 추가 후, 프론트 UI 재설계(이력서형 섹션·레지스트리·사진 자리·우측
+  목차·푸터·이메일 복사·연락처 제외)와 백엔드 신규 4섹션 반영, studio-web 커밋/푸시
+  현황을 갱신. (로컬 변경, 아직 커밋 전)
+
 ---
 
 ## feature → dev PR 초안
